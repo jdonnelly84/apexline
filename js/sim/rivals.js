@@ -56,7 +56,7 @@ export function rivalStep(sim, c, dt) {
   const T = sim.T, ring = sim.ring, n = sim.ringN, s = c.s, v = c._v, wet = sim.wetness; const i = T.i(s);
   c._grip = tyreGrip(c, wet) * c._perf;
   // ---- where to be laterally
-  const rate = v, l0 = T.get(T.ld, s), l1 = T.get(T.ld1, s); let tgt = l0, tv = l1 * rate, ta = T.ld2[i] * v * v;
+  const rate = v / Math.max(0.3, 1 - T.k[i] * c.d), l0 = T.get(T.ld, s), l1 = T.get(T.ld1, s); let tgt = l0, tv = l1 * rate, ta = clamp(T.ld2[i] * rate * rate, -45, 45);
   if (c._laneOn) { const m = c._laneB = Math.min(1, c._laneB + dt * 0.9); tgt = l0 + (c._lane - l0) * m; tv *= 1 - m; ta *= 1 - m; c._laneHold = c._lane - l0; }
   else if (c._laneB > 0) { c._laneB = Math.max(0, c._laneB - dt * 0.7); const m = c._laneB; tgt = l0 + (c._lane - l0) * m; tv *= 1 - m; ta *= 1 - m; }
   if (c._mist > 0) { c._mist -= dt; const m = Math.min(1, c._mist); tgt += c._mistD * m; }
@@ -95,12 +95,12 @@ export function rivalStep(sim, c, dt) {
   if (c._spin > 0) { c._spin -= dt; const w = c._spin > 0.6 ? 1 : 0; if (w) c._yaw += Math.max(0, 6.283185307 - c._yaw) / Math.max(0.3, c._spin - 0.5) * dt; if (c._spin <= 0) { c._yaw -= Math.round(c._yaw / 6.283185307) * 6.283185307; } a = -9; c.throttle = 0; c.brake = 0.4; if (c._spin < 0.6) c._yaw += (Math.round(c._yaw / 6.28318) * 6.28318 - c._yaw) * Math.min(1, dt * 7); }
   else if (c._dnf) { a = -3.2 - drag; c.throttle = 0; c.brake = 0.1; }
   else if (v > cap + 0.02) { const mx = Math.min(BRAKE_G * G, lat * 0.96 * (vmax <= cap ? 1 : Math.max(0.35, ex))) + drag; const need = (v - cap) / dt; a = -Math.min(need, mx); c.brake = clamp((-a - drag) / (BRAKE_G * G), 0, 1); c.throttle = c.brake > 0.02 ? 0 : 0.3; }
-  else { const m = Math.min(Math.min(F_DRIVE_MAX, P / Math.max(3, v)) / MASS, lat * 0.575 * ex * c._launchK), full = m - drag - gr, need = (cap - v) / dt; a = Math.min(full, need); c.throttle = clamp((a + drag + gr) / Math.max(0.1, m), 0, 1); c.brake = 0; }
+  else { const m = Math.min(Math.min(F_DRIVE_MAX, P / Math.max(3, v)) / MASS, lat * 0.655 * ex * c._launchK), full = m - drag - gr, need = (cap - v) / dt; a = Math.min(full, need); c.throttle = clamp((a + drag + gr) / Math.max(0.1, m), 0, 1); c.brake = 0; }
   if (c._launch > 0) { c._launch -= dt; a = 0; c.throttle = 0.4; }
   if (sim._sinceGo > 5) c._launchK = 1;
   const nv = Math.max(0, v + a * dt); c._a += (a - c._a) * Math.min(1, dt * 14);
   // ---- lateral motion (critically damped, limited)
-  const om = 3.4, aMax = Math.min(14, 2 + v * 0.7) * (outside < 2 ? 0.5 : 1); let al = ta + om * om * (tgt - c.d) + 2 * om * (tv - c._vd); if (c._spin > 0.6) al = -c._vd * 2; al = clamp(al, -aMax, aMax);
+  const om = 3.4, aMax = Math.min(14, 2 + v * 0.7) * (outside < 2 ? 0.5 : 1); let al = clamp(om * om * (tgt - c.d) + 2 * om * (tv - c._vd), -aMax, aMax) + ta; if (c._spin > 0.6) al = clamp(-c._vd * 2, -aMax, aMax);
   let vd = c._vd + al * dt; const vdM = Math.max(Math.abs(tv) + 0.2, 0.09 * v + 0.15); vd = clamp(vd, -vdM - 2 * (sim.time - c._contactT < 0.6 ? 1 : 0), vdM + 2 * (sim.time - c._contactT < 0.6 ? 1 : 0)); if (vHi < vLo) { const m = (vHi + vLo) / 2; vHi = vLo = m; } if (vd > vHi) vd = Math.max(vHi, c._vd - 28 * dt); if (vd < vLo) vd = Math.min(vLo, c._vd + 28 * dt); if (v < 0.5 && nv < 0.5) vd = 0;
   moveInFrame(sim, c, nv, vd, dt, eL, eH);
   c._ay += (ay + al * 0.3 - c._ay) * Math.min(1, dt * 14); c.wheelSlip = c._spin > 0 ? 0.9 : c._mist > 1 && c.brake > 0.2 ? 0.6 : clamp((use - 0.93) * 2, 0, 0.2);

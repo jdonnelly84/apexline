@@ -31,7 +31,7 @@ export function control(sim, c, inp, dt) {
   const st = c._steerF, as = Math.abs(st), ex0 = as > 0.88 ? (as - 0.88) / 0.12 : 0; c._kLim = kLim;
   let kD = st * kLim, exD = Math.sign(st) * ex0 * (stab ? 0.015 : 0.05);
   // --- line-following aid, yields to what the player clearly wants
-  const lineK = T.get(T.lk, sl), hl = c._psi - Math.atan(T.get(T.ld1, s));
+  const lineK = T.get(T.lk, sl), hl = c._psi - Math.atan(T.get(T.ld1, s) / Math.max(0.25, 1 - T.get(T.k, s) * c.d)); // angle to the line, allowing for the shorter way round on the inside
   if (steerA && u > 4 && Math.abs(c._psi) < 1.2) {
     const want = c._steerF - clamp(lineK / kLim, -1, 1);
     const amp = steerA === 3 ? 0 : steerA === 2 ? 5.5 : 9, sm = Math.abs(want) < 0.12 ? 0 : want - Math.sign(want) * 0.12;
@@ -39,16 +39,20 @@ export function control(sim, c, inp, dt) {
     const marg = steerA > 1 ? 1.4 : 1.0, ld = T.get(T.ld, s); let tgt = ld + c._dOff;
     // steer round slower cars ahead at the strongest level
     if (steerA === 2) tgt += sim.avoidShift(c, tgt, dt);
-    const lo = Math.min(0, -T.wl[i] + marg), hi = Math.max(0, T.wr[i] - marg); if (tgt < lo) { tgt = lo; } if (tgt > hi) { tgt = hi; }
+    let lo = Math.min(0, -T.wl[i] + marg), hi = Math.max(0, T.wr[i] - marg);
+    // the line itself may use the whole road; moving away from it stops a little earlier, which prevents cut corners
+    if (steerA > 1) { lo = Math.min(0, Math.max(lo, Math.min(ld, lo + 0.9))); hi = Math.max(0, Math.min(hi, Math.max(ld, hi - 0.9))); } if (tgt < lo) { tgt = lo; } if (tgt > hi) { tgt = hi; }
     c._tgt = steerA === 1 ? c.d : tgt;
     c._dOff = clamp(c._dOff, lo - ld - 1.5, hi - ld + 1.5);
     const e = c.d - tgt, om = 2.6, uf = Math.max(u, 9);
-    const kc = clamp(lineK - (2 * 0.95 * om * Math.sin(hl) * uf + om * om * clamp(e, -4, 4)) / (uf * uf), -kLim, kLim);
+    // slowly trim out a steady error, so the car settles on its target instead of beside it
+    if (steerA > 1 && Math.abs(e) < 2.5 && Math.abs(c._ayN) < 0.92) c._eI = clamp((c._eI || 0) + e * (e * (c._eI || 0) < 0 ? 6 : 1.6) * dt, -0.9, 0.9); else c._eI = (c._eI || 0) * (1 - 2 * dt);
+    const kc = clamp(lineK - (2 * 0.95 * om * Math.sin(hl) * uf + om * om * clamp(e + c._eI, -4, 4)) / (uf * uf), -kLim, kLim);
     // authority rises when the car is predicted to leave the road
     const pd = c.d + Math.sin(c._psi) * u * 0.55, out = Math.max(pd - (T.wr[i] - 0.9), -pd - (T.wl[i] - 0.9), Math.abs(e) - 3.2);
-    const w = steerA === 3 ? 1 : steerA === 2 ? clamp(0.72 + 0.28 * (out + 0.8) / 1.2, 0.72, 1) : clamp(0.22 + 0.5 * (out + 0.4) / 1.4, 0.22, 0.72);
+    const w = steerA === 3 ? 1 : steerA === 2 ? clamp(0.72 + 0.28 * (out + 1.5) / 1.1, 0.72, 1) : clamp(0.22 + 0.5 * (out + 0.4) / 1.4, 0.22, 0.72);
     c._assistW = w; kD = kD * (1 - w) + kc * w; exD *= 1 - w;
-  } else { c._dOff = 0; c._assistW = 0; c._tgt = c.d; }
+  } else { c._dOff = 0; c._eI = 0; c._assistW = 0; c._tgt = c.d; }
   // curvature -> front wheel angle: geometry, slip difference between the axles, then a yaw-rate correction
   const ayT = kD * u * u - bankA * Math.min(1, u / 10), fr = Math.min(1, Math.abs(ayT) / Math.max(cap, 1)), aF = Math.tan(Math.asin(Math.min(0.97, fr * 1.06)) / TC) / TB, aR = Math.tan(Math.asin(Math.min(0.93, fr * 0.95)) / TC) / TB;
   let del = WB * kD + Math.sign(ayT) * (aF - aR) + exD; if (u > 5) del += clamp((kD - c._r / u) * WB * (stab || steerA ? 1.6 : 0.5), -0.05, 0.05); del = clamp(del, -0.46, 0.46);
@@ -73,6 +77,8 @@ export function control(sim, c, inp, dt) {
     else if (Math.abs(c._ayN) > 0.93 && u > 15) a = 0.35;
     thr = Math.max(brk > 0.05 ? 0 : a, 0); if (brakeA === 2 && brk <= 0.02 && u < 5) thr = 1;
   }
+  // with strong steering help, ease off while the car is being pushed wide of where it wants to be
+  if (steerA === 2 && autoT && brakeA && u > 12) { const e = c.d - c._tgt, wide = -e * Math.sign(c._ayN); if (wide > 0.7 && Math.abs(c._ayN) > 0.7) thr *= clamp(1 - (wide - 0.7) * 0.8, 0.1, 1); }
   const lane = sim.playerFollow(c); // full braking aid also avoids running into the car ahead
   if (brakeA === 2 && lane < u) { thr = 0; brk = Math.max(brk, clamp((u - lane) * 0.4, 0, 1)); }
   else if (brakeA === 1 && lane < u - 3) { thr = 0; brk = Math.max(brk, clamp((u - lane - 3) * 0.2, 0, 0.75)); }
@@ -112,7 +118,7 @@ export function dynamics(sim, c, dt) {
     const sh = Math.sin(H), ch = Math.cos(H), fx = sh, fz = -ch, rx = ch, rz = sh; // forward, right
     u = vx * fx + vz * fz; w = vx * rx + vz * rz; const sp2 = u * u + w * w, sp = Math.sqrt(sp2), ue = Math.max(3, Math.abs(u));
     // loads
-    const N = MASS * Math.max(0.35 * G, G * cb + sp2 * (kdf / MASS + c._kv) + (u * r) * sb), dfx = MASS * axS * HCG / WB, front = sp2 * kdf * 0.43 + (N - sp2 * kdf) * (CGR / WB);
+    const N = MASS * Math.max(0.35 * G, G * cb + sp2 * (kdf / MASS + c._kv) + (u * r) * sb), dfx = MASS * axS * HCG / WB, front = sp2 * kdf * 0.46 + (N - sp2 * kdf) * (CGR / WB);
     let Nf = Math.max(300, front - dfx), Nr = Math.max(300, N - front + dfx); const W0 = MASS * G;
     const lt = Math.min(0.9, Math.abs(ayS) * MASS * HCG / TRACKW / N * 2), ls = LOAD_SENS * (N * (1 + 0.25 * lt * lt) / W0 - 1), mu = MU0 * (1 - ls) * g;
     const Df = mu * Nf * 0.99, Dr = mu * Nr * 1.06;
@@ -123,7 +129,7 @@ export function dynamics(sim, c, dt) {
     let lf = tyre(af), lr = tyre(ar);
     // rear drive
     if (!tc && Fdr > Dr * 1.03) Fdr = Dr * 1.03;
-    let slipR = c._rs1, slipF = c._fs1; const capX = 0.86 * Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr)); let Fxr = Fdr;
+    let slipR = c._rs1, slipF = c._fs1; const capX = 0.98 * Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr)); let Fxr = Fdr;
     if (Fdr > capX * 0.96) { if (tc) { Fxr = capX * 0.96; slipR += (0.12 - slipR) * 8 * h; } else { slipR += (Math.min(1, (Fdr / capX - 0.96) * 1.3) - slipR) * 5 * h; Fxr = capX * (1 - 0.18 * slipR); } } else slipR += -slipR * 9 * h;
     // brakes, with balance following the load when ABS is on
     const bias = Nf / (Nf + Nr) + (abs ? 0 : 0.06); let Fbf = Fb * bias, Fbr = Fb - Fbf; const capF = Df * Math.sqrt(Math.max(0.06, 1 - 0.92 * lf * lf)), capR = Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr));

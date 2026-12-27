@@ -3,9 +3,9 @@
 export const G = 9.81;
 export const MASS = 800, WB = 3.4, CGF = 1.85, CGR = 1.55, IZ = 1350, HCG = 0.28, TRACKW = 1.6;
 export const CAR_L = 5.3, CAR_W = 1.9;
-export const MU0 = 1.87;             // peak friction at static load, medium tyre, dry
+export const MU0 = 1.64;             // peak friction at static load, medium tyre, dry
 export const LOAD_SENS = 0.045;      // friction lost per extra 1x static load
-export const KDF = 3.05;             // downforce N/(m/s)^2, corner mode
+export const KDF = 3.5;             // downforce N/(m/s)^2, corner mode
 export const KDR = 0.80;             // drag N/(m/s)^2, corner mode
 export const OPEN_DF = 0.52, OPEN_DR = 0.655; // straight-mode multipliers
 export const ROLL = 0.014;           // rolling resistance coefficient
