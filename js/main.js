@@ -44,7 +44,12 @@ const ui = new UI(document.getElementById('ui'), {
   onPit: c => S?.sim.requestPit(c), onSettings: applySettings, onGrid: () => { if (!S) releaseTextures(); },
 });
 let lastQ = settings.quality;
-function applySettings() { audio.setMaster(settings.audio.master); audio.setMusic(settings.audio.music); audio.setRaceMusic(settings.audio.raceMusic); if (settings.quality !== lastQ) { lastQ = settings.quality; if (!S) setQuality(); } }
+function applySettings() { audio.setMaster(settings.audio.master); audio.setMusic(settings.audio.music); audio.setRaceMusic(settings.audio.raceMusic); if (settings.quality !== lastQ) { lastQ = settings.quality; if (!S) setQuality(); } liveAssists(); }
+// Driving help can be changed from the pause menu; it applies to the session in progress.
+function liveAssists() {
+  if (!S) return; const a = settings.assists, was = S.sim.assists.racingLine; Object.assign(S.sim.assists, a); S.cfg.assists = S.sim.assists; if (a.racingLine === was) return;
+  if (S.guide) { S.scene.remove(S.guide); S.guide.geometry.dispose(); S.guide.material.dispose(); } S.guide = a.racingLine ? buildGuide(S.sim, S.path, a.racingLine) : null; if (S.guide) S.scene.add(S.guide);
+}
 addEventListener('pointerdown', () => audio.unlock(), { passive: true }); addEventListener('keydown', () => audio.unlock());
 
 // ---------- session ----------

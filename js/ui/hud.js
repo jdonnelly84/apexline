@@ -38,7 +38,7 @@ export class Hud {
   // Re-read settings (after the pause menu).
   apply() {
     const S = this.set, N = this.n, race = this.mode === 'race'; hide(N.map, !S.hud.map); hide(N.car, !S.hud.tyres); hide(N.gaps, !S.hud.gaps || !race); this.showDelta = S.hud.delta; this.kph = S.units !== 'mph'; set(N.unit, this.kph ? 'km/h' : 'mph');
-    this.el.classList.toggle('big', S.hud.scale > 1); hide(N.tilt, this.input.steering !== 'tilt'); if (this.el.classList.contains('on') && this.input.root && this.input.mode !== this.input.steering) this.input.mount(N.ctl); if (this.input.root) { this.input.root.dataset.swap = S.pedals === 'swapped' ? 1 : 0; this.input.root.dataset.auto = this.cfg?.assists?.autoThrottle ? 1 : 0; }
+    this.el.classList.toggle('big', S.hud.scale > 1); hide(N.tilt, this.input.steering !== 'tilt'); if (this.el.classList.contains('on') && this.input.root && this.input.mode !== this.input.steering) this.input.mount(N.ctl); if (this.input.root) { this.input.root.dataset.swap = S.pedals === 'swapped' ? 1 : 0; this.input.root.dataset.auto = this.cfg?.assists?.autoThrottle && !this.cfg.assists.override ? 1 : 0; }
   }
   begin({ sim, track, path, cfg }) {
     this.sim = sim; this.track = track || sim.track; this.path = path || sim.path; this.cfg = cfg || {}; this.mode = this.cfg.mode || sim.mode || 'race'; const N = this.n;

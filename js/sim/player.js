@@ -3,9 +3,11 @@
 import { G, MASS, WB, CGF, CGR, IZ, HCG, TRACKW, CAR_L, CAR_W, LOAD_SENS, MU0, KDF, KDR, OPEN_DF, OPEN_DR, ROLL, BRAKE_G, F_DRIVE_MAX, clamp } from './phys.js';
 import { tyreGrip, drivePower } from './car.js';
 
+const EDGE_M = 1.3, EDGE_W = 0.85; // road-edge help: how early it starts (m) and how firmly it acts
 const TB = 18, TC = 1.4, APEAK = 0.115, INNER = 4;
 const F = { x: 0, y: 0, z: 0, tx: 0, tz: 0, k: 0, gr: 0, bk: 0, i: 0, s: 0, d: 0 };
 const tyre = a => Math.sin(TC * Math.atan(TB * a));
+const mix = (a, b, k) => a + (b - a) * k, lvl = x => x === true ? 1 : clamp((+x || 0) / 2, 0, 1); // aid levels: 0 off, 1 low, 2 full
 const num = x => (x === x && x > -1e9 && x < 1e9) ? +x : 0;
 // Per-side surface: [grip, drag g, code]
 const S_GRIP = [0.5, 0.52, 0.93, 0.93, 1, 0.97], S_DRAG = [0.16, 0.55, 0.01, 0.01, 0, 0.002];
@@ -19,8 +21,11 @@ export function control(sim, c, inp, dt) {
   const T = sim.T, A = sim.assists, u = Math.max(0, c._u), v = c.speed;
   let steer = clamp(num(inp.steer), -1, 1), thr = clamp(num(inp.throttle), 0, 1), brk = clamp(num(inp.brake), 0, 1), overtake = !!inp.overtake;
   const cool = c.finished || c.retired; // car drives itself on the slow-down lap
-  let steerA = A.steer | 0, brakeA = A.brake | 0, autoT = !!A.autoThrottle, tc = !!A.tc, abs = !!A.abs, stab = !!A.stability;
-  if (cool) { steer = 0; brk = 0; steerA = 3; brakeA = 2; autoT = tc = abs = stab = true; overtake = false; }
+  // steer: 0 off, 0.5 light, 1 medium, 2 strong. brake: 0 off, 1 emergencies, 1.5 medium, 2 full.
+  let steerA = +A.steer || 0, brakeA = +A.brake || 0, autoT = !!A.autoThrottle, tc = lvl(A.tc), stab = lvl(A.stability);
+  if (cool) { steer = 0; brk = 0; steerA = 3; brakeA = 2; autoT = true; tc = stab = 1; overtake = false; }
+  // with automatic power on, pressing the power pedal hands speed back to the driver
+  const push = !cool && autoT && !!A.override && thr > 0.3, ownThr = thr, pace = clamp(A.cornerPace | 0, 0, 2), traffic = cool || A.traffic === undefined ? brakeA : A.traffic ? Math.max(1, brakeA) : 0;
   // --- steering: smoothing first, so noisy or slow tilt never reaches the tyres directly
   const tau = steerA > 1 ? 0.085 : steerA ? 0.07 : 0.05; let ds = (steer - c._steerF) * (1 - Math.exp(-dt / tau)); ds = clamp(ds, -7 * dt, 7 * dt); c._steerF += ds;
   const s = c.s, i = T.i(s), look = u * 0.09, sl = T.wrap(s + look), sb = Math.sin(T.bk[i]), bankA = G * sb; // banking adds grip and pulls downhill
@@ -29,7 +34,7 @@ export function control(sim, c, inp, dt) {
   // Tilt asks for a share of the grip available at this speed, so the same tilt feels the same at 80 and 300 km/h.
   // The last part of the travel over-drives the front tyres; less of that is possible with stability on.
   const st = c._steerF, as = Math.abs(st), ex0 = as > 0.88 ? (as - 0.88) / 0.12 : 0; c._kLim = kLim;
-  let kD = st * kLim, exD = Math.sign(st) * ex0 * (stab ? 0.015 : 0.05);
+  let kD = st * kLim, exD = Math.sign(st) * ex0 * mix(0.05, 0.015, stab);
   // --- line-following aid, yields to what the player clearly wants
   const lineK = T.get(T.lk, sl), hl = c._psi - Math.atan(T.get(T.ld1, s) / Math.max(0.25, 1 - T.get(T.k, s) * c.d)); // angle to the line, allowing for the shorter way round on the inside
   if (steerA && u > 4 && Math.abs(c._psi) < 1.2) {
@@ -38,57 +43,73 @@ export function control(sim, c, inp, dt) {
     c._dOff += (sm * amp - c._dOff * 1.1) * dt;
     const marg = steerA > 1 ? 1.4 : 1.0, ld = T.get(T.ld, s); let tgt = ld + c._dOff;
     // steer round slower cars ahead at the strongest level
-    if (steerA === 2) tgt += sim.avoidShift(c, tgt, dt);
+    if (steerA === 2 && A.traffic !== false) tgt += sim.avoidShift(c, tgt, dt);
     let lo = Math.min(0, -T.wl[i] + marg), hi = Math.max(0, T.wr[i] - marg);
     // the line itself may use the whole road; moving away from it stops a little earlier, which prevents cut corners
     if (steerA > 1) { lo = Math.min(0, Math.max(lo, Math.min(ld, lo + 0.9))); hi = Math.max(0, Math.min(hi, Math.max(ld, hi - 0.9))); } if (tgt < lo) { tgt = lo; } if (tgt > hi) { tgt = hi; }
-    c._tgt = steerA === 1 ? c.d : tgt;
+    c._tgt = steerA <= 1 ? c.d : tgt;
     c._dOff = clamp(c._dOff, lo - ld - 1.5, hi - ld + 1.5);
     const e = c.d - tgt, om = 2.6, uf = Math.max(u, 9);
     // slowly trim out a steady error, so the car settles on its target instead of beside it
     if (steerA > 1 && Math.abs(e) < 2.5 && Math.abs(c._ayN) < 0.92) c._eI = clamp((c._eI || 0) + e * (e * (c._eI || 0) < 0 ? 6 : 1.6) * dt, -0.9, 0.9); else c._eI = (c._eI || 0) * (1 - 2 * dt);
     const kc = clamp(lineK - (2 * 0.95 * om * Math.sin(hl) * uf + om * om * clamp(e + c._eI, -4, 4)) / (uf * uf), -kLim, kLim);
     // authority rises when the car is predicted to leave the road
-    const pd = c.d + Math.sin(c._psi) * u * 0.55, out = Math.max(pd - (T.wr[i] - 0.9), -pd - (T.wl[i] - 0.9), Math.abs(e) - 3.2);
-    const w = steerA === 3 ? 1 : steerA === 2 ? clamp(0.72 + 0.28 * (out + 1.5) / 1.1, 0.72, 1) : clamp(0.22 + 0.5 * (out + 0.4) / 1.4, 0.22, 0.72);
+    const pd = c.d + Math.sin(c._psi) * u * 0.55, edge = Math.max(pd - (T.wr[i] - 0.9), -pd - (T.wl[i] - 0.9)), out = Math.max(edge, Math.abs(e) - 3.2);
+    const w = steerA === 3 ? 1 : steerA === 2 ? clamp(0.72 + 0.28 * (out + 1.5) / 1.1, 0.72, 1) : steerA === 1 ? clamp(0.22 + 0.5 * (out + 0.4) / 1.4, 0.22, 0.72) : clamp(0.1 + 0.35 * (edge + 0.2) / 1.2, 0.1, 0.45); // light never cares which line you take
     c._assistW = w; kD = kD * (1 - w) + kc * w; exD *= 1 - w;
   } else { c._dOff = 0; c._eI = 0; c._assistW = 0; c._tgt = c.d; }
+  // --- road-edge help: does nothing until the car's present path leaves the road, then turns it back and eases the speed
+  let wideE = 0;
+  if (A.edge && steerA < 1 && !cool && u > 6 && Math.abs(c._psi) < 1.2) {
+    const kr = T.get(T.k, sl), vd = Math.sin(c._psi) * u, rel = clamp(c._r * u - kr / Math.max(0.25, 1 - kr * c.d) * u * u, -25, 25); // sideways speed and acceleration against the road
+    let ex = -9, side = 1; for (let q = 1; q < 4; q++) { const tq = q * 0.3, p = c.d + vd * tq + 0.5 * rel * tq * tq, a = p - T.wr[i], b = -p - T.wl[i]; if (a > ex) { ex = a; side = 1; } if (b > ex) { ex = b; side = -1; } }
+    const we = clamp((ex + EDGE_M) / 1.6, 0, 1) * EDGE_W;
+    if (we > 0) {
+      const om = 2.6, uf = Math.max(u, 9), te = clamp(c.d, -T.wl[i] + 1.6, T.wr[i] - 1.6);
+      const ke = clamp(kr / Math.max(0.25, 1 - kr * c.d) - (2 * 0.95 * om * Math.sin(c._psi) * uf + om * om * (c.d - te)) / (uf * uf), -kLim, kLim);
+      if ((kD - ke) * side > 0) { kD += (ke - kD) * we; exD *= 1 - we; c._assistW = Math.max(c._assistW, we); } // only ever turns you back towards the road
+      if (Math.abs(c._ayN) > 0.7 && c._ayN * side < 0) wideE = clamp((ex + EDGE_M) / 2.5, 0, 1); // already turning as hard as the tyres allow
+    }
+  }
   // curvature -> front wheel angle: geometry, slip difference between the axles, then a yaw-rate correction
   const ayT = kD * u * u - bankA * Math.min(1, u / 10), fr = Math.min(1, Math.abs(ayT) / Math.max(cap, 1)), aF = Math.tan(Math.asin(Math.min(0.97, fr * 1.06)) / TC) / TB, aR = Math.tan(Math.asin(Math.min(0.93, fr * 0.95)) / TC) / TB;
-  let del = WB * kD + Math.sign(ayT) * (aF - aR) + exD; if (u > 5) del += clamp((kD - c._r / u) * WB * (stab || steerA ? 1.6 : 0.5), -0.05, 0.05); del = clamp(del, -0.46, 0.46);
+  let del = WB * kD + Math.sign(ayT) * (aF - aR) + exD; if (u > 5) del += clamp((kD - c._r / u) * WB * (steerA ? 1.6 : mix(0.5, 1.6, stab)), -0.05, 0.05); del = clamp(del, -0.46, 0.46);
   // --- countersteer help: catches the rear before it goes
-  const ve = Math.max(3, Math.abs(c._u)), ar = -Math.atan2(c._w - CGR * c._r, ve), over = Math.abs(ar) - (stab ? 0.075 : 0.105);
-  if (over > 0 && u > 6) del -= Math.sign(ar) * Math.min(0.3, over) * (stab ? 1.1 : 0.75);
-  if (stab && u > 8) { const af = del - Math.atan2(c._w + CGF * c._r, ve); if (Math.abs(af) > APEAK * 1.05) del -= Math.sign(af) * (Math.abs(af) - APEAK * 1.05) * 0.8; }
+  const ve = Math.max(3, Math.abs(c._u)), ar = -Math.atan2(c._w - CGR * c._r, ve), over = Math.abs(ar) - mix(0.105, 0.075, stab);
+  if (over > 0 && u > 6 && (cool || A.counter !== false)) del -= Math.sign(ar) * Math.min(0.3, over) * mix(0.75, 1.1, stab);
+  if (stab && u > 8) { const af = del - Math.atan2(c._w + CGF * c._r, ve); if (Math.abs(af) > APEAK * 1.05) del -= Math.sign(af) * (Math.abs(af) - APEAK * 1.05) * 0.8 * stab; }
   del = clamp(del, -0.46, 0.46); c._delta += clamp(del - c._delta, -4.5 * dt, 4.5 * dt); c.steer = c._delta;
   // --- speed aids
   let vt = T.get(T.vb, T.wrap(s + u * 0.06)) * Math.pow(wetG / T.refGrip, 0.65) * (1 - 0.05 * c._dirty - 0.11 * c.damage);
   const off = Math.abs(c.d - T.get(T.ld, s)), ap = T.apex[i], kd = T.k[ap] * (c.d - T.ld[ap]);
   vt *= (1 - 0.006 * Math.min(4, off)) * (kd > 0 ? Math.sqrt(Math.max(0.55, 1 - 0.7 * kd)) : 1);
-  vt *= cool ? 0.62 : brakeA === 2 ? (steerA === 2 ? 0.925 : 0.91) : 0.97;
-  if (brakeA && u > 5 && c._rev === 0) {
+  vt *= cool ? 0.62 : brakeA === 2 ? (steerA === 2 ? 0.925 : 0.91) + 0.0275 * pace : brakeA > 1 ? 0.925 + 0.0125 * pace : 0.97;
+  if (brakeA && u > 5 && c._rev === 0 && !push) {
     const over2 = u - vt;
     if (brakeA === 2) { if (over2 > 0) { brk = Math.max(brk, clamp(over2 * 0.55, 0.0, 1)); } if (over2 > -0.6) thr = Math.min(thr, clamp(-over2 / 0.6, 0, 1)); }
+    else if (brakeA > 1) { if (over2 > 0.7) { brk = Math.max(brk, clamp((over2 - 0.7) * 0.4, 0, 1)); thr = 0; } }
     else if (over2 > 2.5) { brk = Math.max(brk, clamp((over2 - 2.5) * 0.16, 0, 0.75)); thr = 0; }
   }
   if (autoT) {
-    let a = 1; if (brakeA) a = clamp((vt * (brakeA === 1 ? 1.0 : 1) - u) / 0.8, 0, 1);
+    let a = 1; if (brakeA) a = clamp((vt - u) / 0.8, 0, 1);
     // without braking help the driver chooses when to slow, but the throttle still eases when the front is saturated
     else if (Math.abs(c._ayN) > 0.93 && u > 15) a = 0.35;
     thr = Math.max(brk > 0.05 ? 0 : a, 0); if (brakeA === 2 && brk <= 0.02 && u < 5) thr = 1;
+    if (push) thr = brk > 0.05 ? 0 : ownThr;
   }
   // with strong steering help, ease off while the car is being pushed wide of where it wants to be
-  if (steerA === 2 && autoT && brakeA && u > 12) { const e = c.d - c._tgt, wide = -e * Math.sign(c._ayN); if (wide > 0.7 && Math.abs(c._ayN) > 0.7) thr *= clamp(1 - (wide - 0.7) * 0.8, 0.1, 1); }
-  const lane = sim.playerFollow(c); // full braking aid also avoids running into the car ahead
-  if (brakeA === 2 && lane < u) { thr = 0; brk = Math.max(brk, clamp((u - lane) * 0.4, 0, 1)); }
-  else if (brakeA === 1 && lane < u - 3) { thr = 0; brk = Math.max(brk, clamp((u - lane - 3) * 0.2, 0, 0.75)); }
+  if (steerA === 2 && autoT && brakeA && u > 12 && !push) { const e = c.d - c._tgt, wide = -e * Math.sign(c._ayN); if (wide > 0.7 && Math.abs(c._ayN) > 0.7) thr *= clamp(1 - (wide - 0.7) * 0.8, 0.1, 1); }
+  if (wideE > 0 && !push) { thr *= 1 - wideE; if (brakeA) brk = Math.max(brk, 0.35 * wideE); }
+  const lane = traffic && !push ? sim.playerFollow(c) : 999; // avoids running into the car ahead
+  if (traffic === 2 && lane < u) { thr = 0; brk = Math.max(brk, clamp((u - lane) * 0.4, 0, 1)); }
+  else if (traffic && lane < u - 3) { thr = 0; brk = Math.max(brk, clamp((u - lane - 3) * 0.2, 0, 0.75)); }
   // reverse: hold the brake at a standstill
   if (sim.state === 'racing' && !cool) {
     const wantR = clamp(num(inp.brake), 0, 1) > 0.5 && (autoT || num(inp.throttle) < 0.1);
     if (!c._rev) { c._still = wantR && v < 0.6 ? c._still + dt : 0; if (c._still > 0.45) c._rev = 1; }
     else if (!wantR && (autoT || num(inp.throttle) > 0.1)) { c._rev = 0; c._still = 0; }
   } else c._rev = 0;
-  c._thr += clamp(thr - c._thr, -9 * dt, (tc ? 6.5 : 4.5) * dt); c._brk += clamp(brk - c._brk, -12 * dt, 9 * dt);
+  c._thr += clamp(thr - c._thr, -9 * dt, mix(4.5, 6.5, tc) * dt); c._brk += clamp(brk - c._brk, -12 * dt, 9 * dt);
   if (c._brk > 0.02 && brk > 0) c._thr = Math.min(c._thr, 0.15);
   c.throttle = c._thr; c.brake = c._brk; if (c._rev) { c.throttle = 0.3; c.brake = 0; }
   // --- active aero
@@ -98,11 +119,12 @@ export function control(sim, c, inp, dt) {
   if (c.brake > 0.05 || c.throttle < 0.2 || lapOne) c._aeroOn = false;
   c.aeroAvailable = zone && !lapOne && !(sim.wetness > 0.5);
   c.aero = clamp(c.aero + (c._aeroOn ? 3.2 : -7) * dt, 0, 1);
+  if (!cool && A.autoOvertake && Math.abs(lineK) * u * u < 0.3 * cap && c.throttle > 0.9) overtake = true;
   c.overtakeOn = overtake && c.overtakeReady && c.energy > 0.02 && c.throttle > 0.5;
 }
 
 export function dynamics(sim, c, dt) {
-  const T = sim.T, A = sim.assists, cool = c.finished || c.retired, tc = cool || !!A.tc, abs = cool || !!A.abs, stab = cool || !!A.stability, h = dt / INNER;
+  const T = sim.T, A = sim.assists, cool = c.finished || c.retired, tc = cool ? 1 : lvl(A.tc), abs = cool || !!A.abs, stab = cool ? 1 : lvl(A.stability), h = dt / INNER;
   T.locate(c._x, c._z, c.s, F); const i = F.i, gr = F.gr, bk = F.bk, psi0 = wrap(c._h - Math.atan2(F.tx, -F.tz));
   c._psi = psi0; c._kv = T.kv[i];
   // surfaces under left and right wheels
@@ -130,7 +152,7 @@ export function dynamics(sim, c, dt) {
     // rear drive
     if (!tc && Fdr > Dr * 1.03) Fdr = Dr * 1.03;
     let slipR = c._rs1, slipF = c._fs1; const capX = 0.98 * Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr)); let Fxr = Fdr;
-    if (Fdr > capX * 0.96) { if (tc) { Fxr = capX * 0.96; slipR += (0.12 - slipR) * 8 * h; } else { slipR += (Math.min(1, (Fdr / capX - 0.96) * 1.3) - slipR) * 5 * h; Fxr = capX * (1 - 0.18 * slipR); } } else slipR += -slipR * 9 * h;
+    if (Fdr > capX * 0.96) { if (tc === 1) { Fxr = capX * 0.96; slipR += (0.12 - slipR) * 8 * h; } else if (tc) { slipR += (Math.min(0.4, (Fdr / capX - 0.96) * 0.8) - slipR) * 6 * h; Fxr = capX * (1 - 0.12 * slipR); } else { slipR += (Math.min(1, (Fdr / capX - 0.96) * 1.3) - slipR) * 5 * h; Fxr = capX * (1 - 0.18 * slipR); } } else slipR += -slipR * 9 * h;
     // brakes, with balance following the load when ABS is on
     const bias = Nf / (Nf + Nr) + (abs ? 0 : 0.06); let Fbf = Fb * bias, Fbr = Fb - Fbf; const capF = Df * Math.sqrt(Math.max(0.06, 1 - 0.92 * lf * lf)), capR = Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr));
     if (abs) { Fbf = Math.min(Fbf, 0.97 * capF); Fbr = Math.min(Fbr, 0.9 * capR); slipF += -slipF * 9 * h; }
@@ -145,7 +167,7 @@ export function dynamics(sim, c, dt) {
     let ax = (Fxr - dir * (Fbf * cd + Fbr) - Ff * sd * (u > 0 ? 1 : -1)) / MASS - (sp > 0.05 ? resist * u / sp / MASS : 0) - G * along;
     let ay = (Ff * cd + Fr) / MASS - (sp > 0.05 ? resist * w / sp / MASS : 0) + G * sb * Math.cos(psi0) + G * gr * Math.sin(psi0) * 0;
     let mz = (CGF * Ff * cd - CGR * Fr) / IZ - r * 1.5;
-    if (stab && u > 6) { const rT = clamp(u * Math.tan(c._delta) / (WB + 0.0012 * u * u), -mu * N / MASS / u, mu * N / MASS / u); if (r * r > rT * rT * 1.02 || r * rT < 0) mz -= (r - rT) * 7; }
+    if (stab && u > 6) { const rT = clamp(u * Math.tan(c._delta) / (WB + 0.0012 * u * u), -mu * N / MASS / u, mu * N / MASS / u); if (r * r > rT * rT * 1.02 || r * rT < 0) mz -= (r - rT) * 7 * stab; }
     mz += pullR * Math.min(1, sp / 30) * 0.35;
     r += mz * h; const du = ax * h; let nu = u + du; if (dir !== 0 && (brakeHold || hold) && nu * u < 0) nu = 0; const dv = nu - u, dw = ay * h;
     vx += dv * fx + dw * rx; vz += dv * fz + dw * rz;

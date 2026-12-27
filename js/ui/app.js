@@ -8,6 +8,7 @@ import { classification } from './results.js';
 import { icon } from './art.js';
 import { SCREENS } from './screens.js';
 import { CAREER_SCREENS } from './career-screens.js';
+import { uprightCover } from './install.js';
 export { loadSettings, saveSettings, DEFAULTS, Input };
 
 export class UI {
@@ -19,7 +20,7 @@ export class UI {
     this.input = opts.input || new Input({ settings: this.settings }); this.input.onAction = a => this.action(a);
     this.hud = new Hud(root, { settings: this.settings, input: this.input, onPause: () => this.pause(), onCamera: () => this.action('camera'), onReset: () => this.action('reset'), onPit: opts.onPit });
     this.layer = h('div', { style: { position: 'absolute', inset: '0', pointerEvents: 'none' } }); this.toasts = h('div.toasts');
-    root.append(this.layer, this.toasts, h('div.rotate', icon('rotate', 64), h('h1', 'Turn your phone sideways'), h('p', 'Screen not turning? Swipe down from the top right corner and switch off the rotation lock.')));
+    root.append(this.layer, this.toasts, uprightCover(() => this.inSession));
     this.ready = Promise.all([opts.calendar || fetch('tracks/calendar.json').then(r => r.json()), this.simulate || import('../sim/race.js').then(m => { this.simulate = m.simulateSession || null; }).catch(() => { })]).then(([c]) => { this.calendar = c; return c; });
     document.addEventListener('visibilitychange', () => { if (document.hidden && this.inSession && this.current !== 'pause') this.pause(); });
     document.addEventListener('gesturestart', e => e.preventDefault());
