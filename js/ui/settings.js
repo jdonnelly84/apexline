@@ -5,16 +5,16 @@ export const SETTINGS_KEY = 'apexline.settings.v1', TIMES_KEY = 'apexline.times.
 export const ASSIST_PRESETS = {
   beginner: { autoThrottle: true, brake: 2, cornerPace: 0, override: false, traffic: true, steer: 1, edge: true, counter: true, tc: 2, abs: true, stability: 2, racingLine: 2, autoAero: true, autoOvertake: false },
   improver: { autoThrottle: true, brake: 1.5, cornerPace: 1, override: true, traffic: true, steer: .5, edge: true, counter: true, tc: 2, abs: true, stability: 2, racingLine: 2, autoAero: true, autoOvertake: false },
-  club: { autoThrottle: false, brake: 1, cornerPace: 1, override: false, traffic: true, steer: 0, edge: false, counter: true, tc: 2, abs: true, stability: 2, racingLine: 1, autoAero: true, autoOvertake: false },
+  club: { autoThrottle: false, brake: 1, cornerPace: 1, override: false, traffic: true, steer: .5, edge: true, counter: true, tc: 2, abs: true, stability: 2, racingLine: 1, autoAero: true, autoOvertake: false },
   racer: { autoThrottle: false, brake: 0, cornerPace: 1, override: false, traffic: false, steer: 0, edge: false, counter: true, tc: 1, abs: true, stability: 1, racingLine: 1, autoAero: true, autoOvertake: false },
   pro: { autoThrottle: false, brake: 0, cornerPace: 1, override: false, traffic: false, steer: 0, edge: false, counter: true, tc: 0, abs: false, stability: 0, racingLine: 0, autoAero: false, autoOvertake: false },
 };
 export const PRESET_NAMES = { beginner: 'Beginner', improver: 'Improver', club: 'Club', racer: 'Racer', pro: 'Pro' };
 // Saves made before the aids were split up: keep the driver's level, or carry a custom mix across.
 export function upgradeAssists(g) {
-  const a = g?.assists; if (!a || typeof a !== 'object' || 'edge' in a) return g;
+  const a = g?.assists; if (!a || typeof a !== 'object' || g.v >= 2) return g; g.v = 2;
   if (ASSIST_PRESETS[g.assistPreset]) g.assists = { ...ASSIST_PRESETS[g.assistPreset] };
-  else g.assists = { ...a, tc: a.tc ? 2 : 0, stability: a.stability ? 2 : 0, edge: false, override: false, counter: true, cornerPace: 0, traffic: !!a.brake, autoOvertake: false };
+  else if (!('edge' in a)) g.assists = { ...a, tc: a.tc ? 2 : 0, stability: a.stability ? 2 : 0, edge: false, override: false, counter: true, cornerPace: 0, traffic: !!a.brake, autoOvertake: false };
   return g;
 }
 export const DIFFICULTY = [
@@ -22,10 +22,11 @@ export const DIFFICULTY = [
   { id: 'elite', name: 'Elite', v: .85 }, { id: 'ace', name: 'Ace', v: 1 },
 ];
 export const DEFAULTS = {
-  v: 1,
+  v: 2,
   control: 'tilt',                 // tilt | drag | buttons
   tilt: { sensitivity: .5, deadZone: .15, curve: .4, smoothing: .35, invert: false, cal: null },
   pedals: 'normal',                // normal | swapped
+  pedalStyle: 'simple',            // simple (on or off) | pressure (higher is more)
   camera: 'chase',                 // chase | far | cockpit | nose
   camShake: true,
   quality: 'auto',                 // auto | high | medium | low

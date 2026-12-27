@@ -25,6 +25,7 @@ export function control(sim, c, inp, dt) {
   let steerA = +A.steer || 0, brakeA = +A.brake || 0, autoT = !!A.autoThrottle, tc = lvl(A.tc), stab = lvl(A.stability);
   if (cool) { steer = 0; brk = 0; steerA = 3; brakeA = 2; autoT = true; tc = stab = 1; overtake = false; }
   // with automatic power on, pressing the power pedal hands speed back to the driver
+  c._easy = !cool && !!inp.simple; if (c._easy) tc = 1; // on/off pedals: the car decides how much of each it can use
   const push = !cool && autoT && !!A.override && thr > 0.3, ownThr = thr, pace = clamp(A.cornerPace | 0, 0, 2), traffic = cool || A.traffic === undefined ? brakeA : A.traffic ? Math.max(1, brakeA) : 0;
   // --- steering: smoothing first, so noisy or slow tilt never reaches the tyres directly
   const tau = steerA > 1 ? 0.085 : steerA ? 0.07 : 0.05; let ds = (steer - c._steerF) * (1 - Math.exp(-dt / tau)); ds = clamp(ds, -7 * dt, 7 * dt); c._steerF += ds;
@@ -124,7 +125,7 @@ export function control(sim, c, inp, dt) {
 }
 
 export function dynamics(sim, c, dt) {
-  const T = sim.T, A = sim.assists, cool = c.finished || c.retired, tc = cool ? 1 : lvl(A.tc), abs = cool || !!A.abs, stab = cool ? 1 : lvl(A.stability), h = dt / INNER;
+  const T = sim.T, A = sim.assists, cool = c.finished || c.retired, tc = cool || c._easy ? 1 : lvl(A.tc), abs = cool || c._easy || !!A.abs, stab = cool ? 1 : lvl(A.stability), h = dt / INNER;
   T.locate(c._x, c._z, c.s, F); const i = F.i, gr = F.gr, bk = F.bk, psi0 = wrap(c._h - Math.atan2(F.tx, -F.tz));
   c._psi = psi0; c._kv = T.kv[i];
   // surfaces under left and right wheels
@@ -136,6 +137,7 @@ export function dynamics(sim, c, dt) {
   const P = drivePower(c, Math.max(0, c._u)), g = c._grip * sg, sb = Math.sin(bk), cb = Math.cos(bk), rev = c._rev;
   let vx = c._vx, vz = c._vz, H = c._h, r = c._r, x = c._x, z = c._z, u = 0, w = 0, axS = c._a, ayS = c._ay, pullR = (sr < 2 ? 1 : 0) - (sl < 2 ? 1 : 0);
   const hold = c._thr < 0.02 && !rev, brakeHold = c.brake > 0.05;
+  const rearB = c._easy ? 0.9 - 0.65 * (1 - stab) * clamp(Math.abs(c._ayN) * 1.25 - 0.25, 0, 1) : 0.9; // on/off brake: without stability control, the rear brakes let go as the car turns, as a careful foot would
   for (let q = 0; q < INNER; q++) {
     const sh = Math.sin(H), ch = Math.cos(H), fx = sh, fz = -ch, rx = ch, rz = sh; // forward, right
     u = vx * fx + vz * fz; w = vx * rx + vz * rz; const sp2 = u * u + w * w, sp = Math.sqrt(sp2), ue = Math.max(3, Math.abs(u));
@@ -155,7 +157,7 @@ export function dynamics(sim, c, dt) {
     if (Fdr > capX * 0.96) { if (tc === 1) { Fxr = capX * 0.96; slipR += (0.12 - slipR) * 8 * h; } else if (tc) { slipR += (Math.min(0.4, (Fdr / capX - 0.96) * 0.8) - slipR) * 6 * h; Fxr = capX * (1 - 0.12 * slipR); } else { slipR += (Math.min(1, (Fdr / capX - 0.96) * 1.3) - slipR) * 5 * h; Fxr = capX * (1 - 0.18 * slipR); } } else slipR += -slipR * 9 * h;
     // brakes, with balance following the load when ABS is on
     const bias = Nf / (Nf + Nr) + (abs ? 0 : 0.06); let Fbf = Fb * bias, Fbr = Fb - Fbf; const capF = Df * Math.sqrt(Math.max(0.06, 1 - 0.92 * lf * lf)), capR = Dr * Math.sqrt(Math.max(0.06, 1 - 0.92 * lr * lr));
-    if (abs) { Fbf = Math.min(Fbf, 0.97 * capF); Fbr = Math.min(Fbr, 0.9 * capR); slipF += -slipF * 9 * h; }
+    if (abs) { Fbf = Math.min(Fbf, 0.97 * capF); Fbr = Math.min(Fbr, rearB * capR); slipF += -slipF * 9 * h; }
     else {
       if (Fbf > capF) { slipF += (Math.min(1, (Fbf / capF - 1) * 2.2) - slipF) * 4 * h; Fbf = capF * (1 - 0.16 * slipF); } else slipF += -slipF * 9 * h;
       Fbr = Math.min(Fbr, capR * 0.95);

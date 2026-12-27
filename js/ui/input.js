@@ -123,7 +123,7 @@ export class Input {
     this.unmount(); this.root = el; const mk = (c, html = '') => { const n = document.createElement('div'); n.className = c; n.innerHTML = html; el.append(n); return n; };
     const mode = this.mode = this.steering, side = mode !== 'tilt'; el.dataset.steer = mode; el.dataset.swap = this.settings.pedals === 'swapped' ? 1 : 0;
     const pedal = (k, label) => { const z = mk(`zone zone-${k}`, `<div class="pedal pedal-${k}"><i></i><b>${label}</b></div>`); const p = z.firstChild; this.pads[k] = p;
-      this._track(z, (e, down) => { if (!down) return this._pedal(k, 0); const r = p.getBoundingClientRect(); this._pedal(k, clamp(1.12 - (e.clientY - r.top) / r.height, .12, 1)); }); };
+      this._track(z, (e, down) => { if (!down) return this._pedal(k, 0); const r = p.getBoundingClientRect(); this._pedal(k, this.simple ? 1 : clamp(1.12 - (e.clientY - r.top) / r.height, .12, 1)); }); };
     pedal('brake', 'Brake'); pedal('throttle', 'Power');
     if (mode === 'drag') { const z = mk('zone zone-steer', '<div class="slide"><i></i></div>'), dot = z.querySelector('i'); let x0 = null;
       this._track(z, (e, down, first) => { if (first) x0 = e.clientX; const w = 92; this.touch.steer = down ? clamp((e.clientX - x0) / w, -1, 1) : 0; if (down && Math.abs(e.clientX - x0) > w) x0 = e.clientX - Math.sign(e.clientX - x0) * w; dot.style.transform = `translateX(${this.touch.steer * 62}px)`; }); }
@@ -136,6 +136,8 @@ export class Input {
     z.addEventListener('pointerdown', e => { e.preventDefault(); if (id != null) return; id = e.pointerId; this.touched = true; try { z.setPointerCapture(id); } catch { } fn(e, true, true); });
     z.addEventListener('pointermove', e => { if (e.pointerId === id) fn(e, true); }); z.addEventListener('pointerup', end); z.addEventListener('pointercancel', end); z.addEventListener('lostpointercapture', end);
   }
+  // Simple pedals are only ever on or off; the car works out how much power or braking it can use.
+  get simple() { return this.settings.pedalStyle !== 'pressure'; }
   _pedal(k, v) { this.touch[k] = v; if (k === 'brake' && v > .2) this.aero = this.overtake = false; this._paint(); }
   _paint() { for (const k of ['throttle', 'brake']) { const p = this.pads[k]; if (p) { const v = Math.round(this.touch[k] * 20) / 20; if (p._v !== v) { p._v = v; p.firstChild.style.transform = `scaleY(${v})`; p.classList.toggle('on', v > 0); } } } }
   toggleAero() { this.aero = !this.aero; } toggleOvertake() { this.overtake = !this.overtake; }
@@ -165,7 +167,7 @@ export class Input {
     const kd = (any('ArrowRight', 'KeyD') ? 1 : 0) - (any('ArrowLeft', 'KeyA') ? 1 : 0);
     this.keySteer = ramp(this.keySteer, kd, 3, 6); if (kd || Math.abs(this.keySteer) > .01) { o.steer = this.keySteer; o.source = 'keys'; }
     this.keyThr = ramp(this.keyThr, any('ArrowUp', 'KeyW') ? 1 : 0, 6, 10); this.keyBrk = ramp(this.keyBrk, any('ArrowDown', 'KeyS') ? 1 : 0, 5, 10);
-    o.throttle = Math.max(T.throttle > .9 ? 1 : T.throttle, this.keyThr); o.brake = Math.max(T.brake, this.keyBrk); this._pad(o);
+    o.throttle = Math.max(T.throttle > .9 ? 1 : T.throttle, this.keyThr); o.brake = Math.max(T.brake, this.keyBrk); this._pad(o); o.simple = this.simple && o.source !== 'gamepad';
     if (o.brake > .2) this.aero = this.overtake = false; // both modes end as soon as you brake
     o.steer = clamp(o.steer, -1, 1); o.aero = this.aero; o.overtake = this.overtake; return o;
   }
